@@ -4,9 +4,5 @@ from . import consumers
 import api.routing
 
 websocket_urlpatterns = [
-    # Định nghĩa URL cho WebSocket
-    # ws://<domain>/ws/chat/<post_id>/
-
-
-    re_path(r'ws/chat/(?P<post_id>\d+)/$', consumers.ChatConsumer.as_asgi()),
+    re_path(r'ws/chat/room/(?P<conversation_id>\d+)/$', consumers.ChatConsumer.as_asgi()),
 ]

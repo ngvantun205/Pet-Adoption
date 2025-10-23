@@ -1,47 +1,70 @@
 # api/serializers.py
 from rest_framework import serializers
-from .models import PetPosting, Favorite, Report, AdoptionHistory, Review, Notification, PetImage
+from .models import PetPosting, Favorite, Report, AdoptionHistory, Review, Notification, PetImage, Conversation, Message
 from django.contrib.auth.models import User
-from rest_framework.validators import UniqueValidator # <<< THÊM IMPORT NÀY
+from rest_framework.validators import UniqueValidator
+from rest_framework import serializers
+from django.contrib.auth import get_user_model
 
-# Serializer để lấy thông tin cơ bản của User
+User = get_user_model()
+
 class UserSerializer(serializers.ModelSerializer):
+    """Serializer an toàn để hiển thị thông tin User."""
     class Meta:
         model = User
-        fields = ['id', 'username', 'email']
+        fields = ('id', 'username', 'email')
 
-# Serializer cho PetPosting
-# api/serializers.py
+class RegisterSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField(
+        required=True,
+        validators=[UniqueValidator(queryset=User.objects.all(), message="Một tài khoản với email này đã tồn tại.")]
+    )
+    password = serializers.CharField(write_only=True, required=True, min_length=8)
+    class Meta:
+        model = User
+        fields = ('id', 'username', 'password', 'email')
+    def create(self, validated_data):
+        user = User.objects.create_user(
+            validated_data['username'],
+            email=validated_data['email'],
+            password=validated_data['password']
+        )
+        user.is_active = False 
+        user.save(update_fields=['is_active'])
+        return user
+    
 
 class PetImageSerializer(serializers.ModelSerializer):
     class Meta:
         model = PetImage
-        fields = ['id', 'image', 'pet_post'] # 'image' sẽ là URL đầy đủ
-        read_only_fields = ('pet_post',)
+        fields = ['id', 'image']
 
-
+# --- Serializer cho Bài đăng (CẬP NHẬT) ---
 class PetPostingSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)
-
-    # <<< THAY THẾ DÒNG 'image' CŨ BẰNG 2 DÒNG NÀY >>>
-    # 1. Để ĐỌC danh sách ảnh (GET)
     images = PetImageSerializer(many=True, read_only=True)
-    # 2. Để GHI (upload) ảnh (POST)
     images_upload = serializers.ListField(
         child=serializers.ImageField(),
         write_only=True,
-        required=False # Không bắt buộc khi tạo
+        required=False
     )
 
     class Meta:
         model = PetPosting
-        # <<< SỬA LẠI 'fields' >>>
+        # <<< THÊM CÁC TRƯỜNG MỚI VÀO 'fields' >>>
         fields = [
             'id', 'user', 'pet_name', 'pet_type', 'pet_breed',
             'age', 'gender', 'description', 'status', 'created_at',
-            'images', 'images_upload' # Thêm 'images' và 'images_upload'
+            'images', 'images_upload',
+            'color', 'weight', 'health_status', 'vaccination_status' # <-- MỚI
         ]
-        # (Bỏ 'image' khỏi danh sách fields)
+
+    def create(self, validated_data):
+        images_data = validated_data.pop('images_upload', [])
+        pet_post = PetPosting.objects.create(**validated_data)
+        for image_file in images_data:
+            PetImage.objects.create(pet_post=pet_post, image=image_file)
+        return pet_post
 
 # api/serializers.py
 # (Giữ nguyên các import và class UserSerializer, PetPostingSerializer ở trên)
@@ -49,44 +72,6 @@ from django.contrib.auth import get_user_model
 
 User = get_user_model() # Lấy model User mặc định
 
-class RegisterSerializer(serializers.ModelSerializer):
-    """
-    Serializer để đăng ký.
-    Đảm bảo email là duy nhất.
-    """
-    
-    # Định nghĩa lại trường email để thêm validator
-    email = serializers.EmailField(
-        required=True,
-        # Báo lỗi nếu email đã tồn tại trong bảng User
-        validators=[UniqueValidator(
-            queryset=User.objects.all(), 
-            message="Một tài khoản với email này đã tồn tại."
-        )]
-    )
-    
-    # Mật khẩu chỉ để ghi, không trả về
-    password = serializers.CharField(write_only=True, required=True, min_length=8)
-
-    class Meta:
-        model = User
-        fields = ('id', 'username', 'password', 'email')
-        # Bỏ extra_kwargs cho password vì đã định nghĩa ở trên
-
-    def create(self, validated_data):
-        # Dữ liệu đã được xác thực (validate) là duy nhất trước khi vào đây
-        
-        user = User.objects.create_user(
-            validated_data['username'],
-            email=validated_data['email'],
-            password=validated_data['password']
-        )
-        
-        # Đặt là 'chưa kích hoạt' để chờ xác minh
-        user.is_active = False 
-        user.save(update_fields=['is_active'])
-        return user
-    
 from .models import AdoptionRequest # <<< THÊM IMPORT NÀY
 
 # <<< THÊM SERIALIZER MỚI NÀY VÀO >>>
@@ -109,43 +94,104 @@ class AdoptionRequestSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ('adopter',)
 
-# api/serializers.py
-# (Giữ nguyên các import và Serializer cũ)
-from .models import Message # <<< THÊM IMPORT NÀY
 
-# <<< THÊM SERIALIZER MỚI NÀY VÀO >>>
 class MessageSerializer(serializers.ModelSerializer):
-    # Dùng 'UserSerializer' đã tạo để hiển thị thông tin sender
     sender = UserSerializer(read_only=True)
-    
+    # (receiver và pet_post đã bị xóa khỏi model)
+
     class Meta:
         model = Message
-        fields = ['id', 'sender', 'receiver', 'pet_post', 'content', 'timestamp']
+        fields = [
+            'id', 'conversation', 'sender', 
+            'content', 'timestamp', 'is_read'
+        ]
+        read_only_fields = ('conversation', 'sender')
 
-# api/serializers.py
-# (Thêm import này)
+
+# <<< THÊM SERIALIZER NÀY >>>
+class ConversationSerializer(serializers.ModelSerializer):
+    """
+    Serializer cho danh sách các cuộc hội thoại (ChatMenu).
+    """
+    other_participants = serializers.SerializerMethodField()
+    latest_message = serializers.SerializerMethodField()
+    unread_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Conversation
+        fields = ['id', 'other_participants', 'latest_message', 'unread_count', 'updated_at']
+
+    def get_other_participants(self, obj):
+        request_user = self.context['request'].user
+        other_users = obj.participants.exclude(id=request_user.id)
+        # Trả về UserSerializer (an toàn, không lộ mật khẩu)
+        return UserSerializer(other_users, many=True).data
+
+    def get_latest_message(self, obj):
+        latest = obj.messages.order_by('-timestamp').first()
+        if latest:
+            # Dùng MessageSerializer để trả về dữ liệu nhất quán
+            return MessageSerializer(latest).data
+        return None
+
+    def get_unread_count(self, obj):
+        # Đếm số tin nhắn chưa đọc GỬI CHO TÔI
+        request_user = self.context['request'].user
+        return obj.messages.filter(is_read=False).exclude(sender=request_user).count()
+
 from .models import Profile
 
 # ... (Các serializer cũ) ...
 
 # <<< THÊM SERIALIZER MỚI NÀY VÀO >>>
 class ProfileSerializer(serializers.ModelSerializer):
-    # Lấy username và email từ User liên kết
+    # Lấy trường từ User model
     username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.EmailField(source='user.email', read_only=True)
-    # Hiển thị URL ảnh avatar
-    avatar_url = serializers.ImageField(read_only=True)
+    first_name = serializers.CharField(source='user.first_name', read_only=True)
+    last_name = serializers.CharField(source='user.last_name', read_only=True)
+    date_joined = serializers.DateTimeField(source='user.date_joined', read_only=True)
+    
+    avatar_url = serializers.ImageField(read_only=True) # Đã có sẵn
 
     class Meta:
         model = Profile
-        fields = ['username', 'email', 'phone', 'address', 'district', 'city', 'avatar_url']
+        # <<< THÊM 'age' VÀ CÁC TRƯỜNG 'user' VÀO 'fields' >>>
+        fields = [
+            'username', 'email', 'first_name', 'last_name', 'date_joined',
+            'phone', 'address', 'district', 'city', 'avatar_url',
+            'age' # <-- MỚI
+        ]
 
-# <<< THÊM SERIALIZER CHO VIỆC CẬP NHẬT >>>
-# Serializer này chỉ chứa các trường người dùng CÓ THỂ cập nhật
+
 class ProfileUpdateSerializer(serializers.ModelSerializer):
+    # Cho phép cập nhật cả trường của User
+    first_name = serializers.CharField(source='user.first_name', required=False)
+    last_name = serializers.CharField(source='user.last_name', required=False)
+
     class Meta:
         model = Profile
-        fields = ['phone', 'address', 'district', 'city'] # Không cho cập nhật username, email, avatar qua đây
+        # <<< THÊM 'age', 'first_name', 'last_name' VÀO 'fields' >>>
+        fields = ['phone', 'address', 'district', 'city', 'age', 'first_name', 'last_name']
+    
+    def update(self, instance, validated_data):
+        # Tách dữ liệu của User model ra
+        user_data = validated_data.pop('user', {})
+        first_name = user_data.get('first_name')
+        last_name = user_data.get('last_name')
+
+        # Cập nhật Profile instance
+        super().update(instance, validated_data)
+
+        # Cập nhật User instance
+        user = instance.user
+        if first_name is not None:
+            user.first_name = first_name
+        if last_name is not None:
+            user.last_name = last_name
+        user.save()
+
+        return instance
 
 # <<< THÊM SERIALIZER CHO VIỆC CẬP NHẬT AVATAR >>>
 class AvatarUpdateSerializer(serializers.ModelSerializer):

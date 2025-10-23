@@ -24,7 +24,6 @@ from .views import (
     UserReceivedReviewsListView,
     MyNotificationListView,
     MarkNotificationAsReadView,
-    ChatHistoryView,
     MarkNotificationAsReadView,
     AdminPetPostingUpdateView,
     AdoptionHistoryUpdateView,
@@ -37,7 +36,13 @@ from .views import (
     PasswordResetRequestView,
     PasswordResetConfirmView,
     PetImageUploadView,
-      PetImageDeleteView,
+    PetImageDeleteView,
+    ConversationListView, 
+    MarkMessagesAsReadView,
+    StartConversationView, 
+    ConversationListView, 
+    MessageListView, 
+    MarkMessagesAsReadView
 )
 
 urlpatterns = [
@@ -65,7 +70,6 @@ urlpatterns = [
     path('users/<int:user_id>/reviews/', UserReceivedReviewsListView.as_view(), name='user-received-reviews'),
     path('notifications/', MyNotificationListView.as_view(), name='my-notification-list'),
     path('notifications/<int:pk>/read/', MarkNotificationAsReadView.as_view(), name='mark-notification-read'),
-    path('chat/<int:pet_post_id>/history/', ChatHistoryView.as_view(), name='chat-history'),
     path('notifications/<int:pk>/read/', MarkNotificationAsReadView.as_view(), name='mark-notification-read'),
     path('admin/posts/<int:pk>/review/', AdminPetPostingUpdateView.as_view(), name='admin-post-review'),
     path('users/adoption-history/<int:pk>/', AdoptionHistoryUpdateView.as_view(), name='adoption-history-update'),
@@ -78,6 +82,9 @@ urlpatterns = [
     path('auth/password-reset/', PasswordResetRequestView.as_view(), name='password-reset-request'),
     path('auth/password-reset-confirm/', PasswordResetConfirmView.as_view(), name='password-reset-confirm'),
     path('pets/<int:pet_post_id>/images/', PetImageUploadView.as_view(), name='pet-image-upload'),
-    # DELETE /api/images/<image_id>/ (Xóa 1 ảnh)
     path('images/<int:pk>/', PetImageDeleteView.as_view(), name='pet-image-delete'),
+    path('chat/start/', StartConversationView.as_view(), name='chat-start'),
+    path('chat/conversations/', ConversationListView.as_view(), name='chat-list'),
+    path('chat/conversations/<int:conversation_id>/messages/', MessageListView.as_view(), name='chat-history'),
+    path('chat/conversations/<int:conversation_id>/read/', MarkMessagesAsReadView.as_view(), name='chat-mark-read'),
 ]

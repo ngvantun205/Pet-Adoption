@@ -857,7 +857,7 @@
         │                        │                │
         │                   ┌────▼────┐      ┌───▼──────┐
         │                   │Database  │      │ Email    │
-        │                   │(PostgreSQL)     │ Service  │
+        │                   │(SQLite)     │ Service  │
         │                   └────┬────┘      │(SMTP)    │
         │                        │           └───┬──────┘
         │                   ┌────▼────┐          │
@@ -899,5 +899,3 @@
 - [ ] Error logs review
 - [ ] Spam/abuse report handling
 - [ ] Backup verification
-
----

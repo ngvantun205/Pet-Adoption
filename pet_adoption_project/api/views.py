@@ -5,7 +5,10 @@ from datetime import datetime, timedelta
 from django.utils import timezone
 from datetime import timedelta
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Q, F, Subquery, OuterRef, Case, When
+from .models import Conversation, Message
+from .serializers import ConversationSerializer
+from django.db.models import Prefetch
 
 import random
 from .serializers import EmailVerificationSerializer 
@@ -156,29 +159,14 @@ class MyAvatarUpdateView(generics.UpdateAPIView):
        serializer.save(avatar_url=self.request.data.get('avatar_url'))
 
 
-# =========================================
-# === VIEWS: Pet Posting
-# =========================================
-
 class PetPostingListCreate(generics.ListCreateAPIView):
     queryset = PetPosting.objects.filter(status='approved').order_by('-created_at')
     serializer_class = PetPostingSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
     parser_classes = (MultiPartParser, FormParser)
     filterset_class = PetPostingFilter
-
-    # <<< SỬA LẠI HÀM NÀY >>>
     def perform_create(self, serializer):
-        # 1. Lưu bài đăng (PetPosting) trước
-        pet_post = serializer.save(user=self.request.user)
-
-        # 2. Lấy danh sách file ảnh từ request
-        # 'images_upload' phải khớp với tên trường trong Serializer
-        images_data = self.request.data.getlist('images_upload') 
-
-        # 3. Tạo các đối tượng PetImage
-        for image_file in images_data:
-            PetImage.objects.create(pet_post=pet_post, image=image_file)
+        serializer.save(user=self.request.user)
 
 class PetPostingDetail(generics.RetrieveUpdateDestroyAPIView):
     """ View để xem chi tiết (GET), cập nhật (PUT), xóa (DELETE) một bài đăng """
@@ -186,10 +174,6 @@ class PetPostingDetail(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = PetPostingSerializer
     permission_classes = [IsOwnerOrReadOnly] 
 
-
-# =========================================
-# === VIEWS: Adoption Request
-# =========================================
 
 class AdoptionRequestCreateView(generics.CreateAPIView):
     """ 1. API để Adopter TẠO một yêu cầu nhận nuôi (US-011) """
@@ -283,10 +267,6 @@ class AdoptionRequestUpdateView(generics.RetrieveUpdateAPIView):
             except Exception as e:
                 print(f"LỖI KHI GỬI WEBSOCKET thông báo: {e}") # Giữ lại log lỗi
 
-
-# =========================================
-# === VIEWS: Favorite, Review, History
-# =========================================
 
 class FavoriteListCreateView(generics.ListCreateAPIView):
     """ 8. API để TẠO (POST) và XEM (GET) danh sách yêu thích """
@@ -430,11 +410,7 @@ class ChatHistoryView(generics.ListAPIView):
 
         return queryset
 
-# =========================================
-# === VIEWS: Admin Panel
-# =========================================
 
-# --- Admin: Reporting ---
 
 class ReportCreateView(generics.CreateAPIView):
     """ 10. API để User TẠO một báo cáo (post hoặc user) """
@@ -579,17 +555,13 @@ class AdminPendingPostListView(generics.ListAPIView):
     permission_classes = [IsAdminUser] # Chỉ Admin
     # (Có thể thêm Pagination sau)
 
-# 26. API để Admin xem TẤT CẢ bài đăng (có thể lọc)
 class AdminPostListView(generics.ListAPIView):
     queryset = PetPosting.objects.all().order_by('-created_at') # Lấy tất cả
     serializer_class = PetPostingSerializer
     permission_classes = [IsAdminUser] # Chỉ Admin
     
-    # Thêm bộ lọc (giống PetPostingListCreate)
     filterset_class = PetPostingFilter 
-    # (Bạn cũng có thể thêm Search_fields nếu muốn)
-    # filter_backends = [DjangoFilterBackend, filters.SearchFilter]
-    # search_fields = ['pet_name', 'user__username', 'user__email']
+
 
 # 27. API để Admin XÓA bất kỳ bài đăng nào
 class AdminPostDetailView(generics.DestroyAPIView):
@@ -770,3 +742,96 @@ class PetImageDeleteView(generics.DestroyAPIView):
         return PetImage.objects.filter(pet_post__user=user)
 
     # (DestroyAPIView sẽ tự xử lý logic DELETE)
+
+
+# 28. API ĐỂ BẮT ĐẦU/TÌM MỘT CUỘC HỘI THOẠI
+class StartConversationView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        recipient_id = request.data.get('recipient_id')
+        pet_post_id = request.data.get('pet_post_id') # (Tùy chọn)
+
+        if not recipient_id:
+            return Response({"detail": "Thiếu ID người nhận."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            recipient = User.objects.get(id=recipient_id)
+        except User.DoesNotExist:
+            return Response({"detail": "Người nhận không tồn tại."}, status=status.HTTP_404_NOT_FOUND)
+
+        sender = request.user
+        
+        # Tìm xem có cuộc hội thoại nào *chỉ* có 2 người này không
+        conversation = Conversation.objects.annotate(
+            num_participants=Count('participants')
+        ).filter(
+            participants=sender
+        ).filter(
+            participants=recipient
+        ).filter(
+            num_participants=2
+        ).first()
+
+        # Nếu chưa có, tạo mới
+        if not conversation:
+            conversation = Conversation.objects.create()
+            conversation.participants.add(sender, recipient)
+            
+            if pet_post_id:
+                try:
+                    pet_post = PetPosting.objects.get(id=pet_post_id)
+                    conversation.original_pet_post = pet_post
+                    conversation.save()
+                except PetPosting.DoesNotExist:
+                    pass 
+
+        return Response({"conversation_id": conversation.id}, status=status.HTTP_200_OK)
+
+# 29. API ĐỂ LẤY DANH SÁCH CHAT (CHO CHATMENU)
+class ConversationListView(generics.ListAPIView):
+    serializer_class = ConversationSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        # Sắp xếp theo 'updated_at' (trường tự động cập nhật khi có tin nhắn mới)
+        return user.conversations.all().order_by('-updated_at')
+    
+    def get_serializer_context(self):
+        # Cung cấp 'request' cho serializer
+        return {'request': self.request}
+
+# 30. API LẤY LỊCH SỬ TIN NHẮN (CHO CHATMODAL)
+class MessageListView(generics.ListAPIView):
+    serializer_class = MessageSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        conversation_id = self.kwargs.get('conversation_id')
+        
+        if not user.conversations.filter(id=conversation_id).exists():
+            return Message.objects.none()
+            
+        # Sắp xếp MỚI NHẤT TRƯỚC (để phân trang)
+        return Message.objects.filter(conversation_id=conversation_id).order_by('-timestamp')
+
+# 31. API ĐÁNH DẤU ĐÃ ĐỌC (CHO CHATMODAL)
+class MarkMessagesAsReadView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, conversation_id):
+        user = request.user
+        
+        messages_to_mark = Message.objects.filter(
+            conversation_id=conversation_id,
+            is_read=False
+        ).exclude(sender=user) # Chỉ đánh dấu tin nhắn của người khác
+        
+        updated_count = messages_to_mark.update(is_read=True)
+        
+        return Response(
+            {"detail": f"Đã đánh dấu {updated_count} tin nhắn là đã đọc."},
+            status=status.HTTP_200_OK
+        )

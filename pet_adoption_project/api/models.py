@@ -5,36 +5,92 @@ from django.utils import timezone
 from datetime import timedelta
 from django.db import models
 from django.contrib.auth.models import User
+from django.db.models.signals import post_save
+from django.dispatch import receiver
+
+class Profile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
+    phone = models.CharField(max_length=20, blank=True)
+    address = models.CharField(max_length=255, blank=True)
+    district = models.CharField(max_length=100, blank=True) # (Thêm từ bước 201)
+    city = models.CharField(max_length=100, blank=True)
+    avatar_url = models.ImageField(upload_to='avatars/', null=True, blank=True)
+    
+    # <<< TRƯỜNG MỚI CHO USER >>>
+    age = models.PositiveIntegerField(null=True, blank=True)
+
+    # Trường cho Xác minh Email
+    verification_code = models.CharField(max_length=6, blank=True, null=True)
+    verification_expiry = models.DateTimeField(blank=True, null=True)
+    
+    # Trường cho Reset Mật khẩu
+    password_reset_code = models.CharField(max_length=6, blank=True, null=True)
+    password_reset_expiry = models.DateTimeField(blank=True, null=True)
+
+    def __str__(self):
+        return f"{self.user.username}'s Profile"
+    
+    def is_verification_code_expired(self):
+        if not self.verification_expiry: return True
+        return timezone.now() > self.verification_expiry
+
+    def is_password_reset_code_expired(self):
+        if not self.password_reset_expiry: return True
+        return timezone.now() > self.password_reset_expiry
+
+@receiver(post_save, sender=User)
+def create_user_profile(sender, instance, created, **kwargs):
+    if created:
+        Profile.objects.create(user=instance)
+
+@receiver(post_save, sender=User)
+def save_user_profile(sender, instance, **kwargs):
+    instance.profile.save()
+
+# --- Model PetPosting (Cập nhật) ---
 
 class PetPosting(models.Model):
-    GENDER_CHOICES = [
-        ('Male', 'Đực'), 
-        ('Female', 'Cái')
-    ]
     STATUS_CHOICES = [
         ('pending', 'Chờ duyệt'),
-        ('approved', 'Đã duyệt'), 
-        ('completed', 'Đã tìm được chủ'),
+        ('approved', 'Đã duyệt'),
+        ('rejected', 'Bị từ chối'),
+        ('completed', 'Đã nhận nuôi'),
     ]
-    # --- Các trường của bạn ---
-    user = models.ForeignKey(User, on_delete=models.CASCADE)
-    pet_name = models.CharField(max_length=100)
-    pet_type = models.CharField(max_length=50)
-    pet_breed = models.CharField(max_length=100, blank=True)
-    age = models.PositiveIntegerField()
+    GENDER_CHOICES = [('Male', 'Đực'), ('Female', 'Cái')]
     
-    # Dòng này bây giờ sẽ hoạt động
-    gender = models.CharField(max_length=10, choices=GENDER_CHOICES) 
-    
-    description = models.TextField()
-    # image = models.ImageField(upload_to='pet_images/', blank=True, null=True)
+    # <<< THÊM LỰA CHỌN MỚI CHO TIÊM PHÒNG >>>
+    VACCINATION_CHOICES = [
+        ('none', 'Chưa tiêm phòng'),
+        ('partial', 'Đã tiêm 1 mũi'),
+        ('full', 'Đã tiêm phòng đầy đủ'),
+    ]
 
-    # Dòng này bây giờ sẽ hoạt động
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='pet_postings')
+    pet_name = models.CharField(max_length=100)
+    pet_type = models.CharField(max_length=50, default='Chó')
+    pet_breed = models.CharField(max_length=100, blank=True)
+    age = models.PositiveIntegerField(default=1)
+    gender = models.CharField(max_length=10, choices=GENDER_CHOICES, default='Male')
+    description = models.TextField()
+    
+    # <<< THÊM CÁC TRƯỜNG MỚI CHO PET >>>
+    color = models.CharField(max_length=100, blank=True, help_text="Màu sắc")
+    weight = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, help_text="Cân nặng (kg)")
+    health_status = models.TextField(blank=True, default="Khỏe mạnh", help_text="Tình trạng sức khỏe chung")
+    vaccination_status = models.CharField(
+        max_length=50, 
+        choices=VACCINATION_CHOICES, 
+        default='none'
+    )
+    
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         return f"{self.pet_name} ({self.pet_type})"
+    
+    class Meta:
+        ordering = ['-created_at']
 
     
 class AdoptionRequest(models.Model):
@@ -61,67 +117,50 @@ class AdoptionRequest(models.Model):
     def __str__(self):
         return f"Request for {self.pet_post.pet_name} by {self.adopter.username}"
     
+
+class Conversation(models.Model):
+    """
+    Đại diện cho một cuộc hội thoại (phòng chat) giữa 2 hoặc nhiều người.
+    """
+    participants = models.ManyToManyField(User, related_name='conversations')
+    original_pet_post = models.ForeignKey(
+        PetPosting, 
+        on_delete=models.SET_NULL, # Không xóa chat khi bài đăng bị xóa
+        null=True, 
+        blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True) # Dùng để sắp xếp
+
+    def __str__(self):
+        return f"Conversation {self.id}"
+
+# <<< SỬA LẠI HOÀN TOÀN MODEL NÀY >>>
 class Message(models.Model):
-    sender = models.ForeignKey(User, on_delete=models.CASCADE, related_name='sent_messages')
-    receiver = models.ForeignKey(User, on_delete=models.CASCADE, related_name='received_messages')
-    
-    # Gắn tin nhắn vào 1 bài đăng cụ thể (giúp nhóm chat)
-    pet_post = models.ForeignKey(PetPosting, on_delete=models.CASCADE, related_name='messages')
+    """
+    Một tin nhắn duy nhất, thuộc về một Cuộc hội thoại (Conversation).
+    """
+    conversation = models.ForeignKey(
+        Conversation, 
+        on_delete=models.CASCADE, 
+        related_name='messages'
+    )
+    sender = models.ForeignKey(
+        User, 
+        related_name='sent_messages', 
+        on_delete=models.CASCADE
+    )
     
     content = models.TextField()
     timestamp = models.DateTimeField(auto_now_add=True)
-    
-    def __str__(self):
-        return f"From {self.sender.username} to {self.receiver.username}: {self.content[:20]}"
+    is_read = models.BooleanField(default=False)
     
     class Meta:
-        ordering = ['timestamp'] # Sắp xếp tin nhắn theo thời gian
-
-from django.db.models.signals import post_save
-from django.dispatch import receiver
-
-class Profile(models.Model):
-    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
-    phone = models.CharField(max_length=20, blank=True)
-    address = models.CharField(max_length=255, blank=True)
-    district = models.CharField(max_length=100, blank=True)
-    city = models.CharField(max_length=100, blank=True)
-    avatar_url = models.ImageField(upload_to='avatars/', blank=True, null=True) 
-    verification_code = models.CharField(max_length=6, blank=True, null=True)
-    verification_expiry = models.DateTimeField(blank=True, null=True)
-    password_reset_code = models.CharField(max_length=6, blank=True, null=True)
-    password_reset_expiry = models.DateTimeField(blank=True, null=True)
+        ordering = ['timestamp'] # Sắp xếp từ cũ nhất -> mới nhất
 
     def __str__(self):
-        return f"{self.user.username}'s Profile"
-    
-    def is_verification_code_expired(self):
-        if not self.verification_expiry:
-            return True
-        return timezone.now() > self.verification_expiry
-    
-    def is_password_reset_code_expired(self):
-        if not self.password_reset_expiry:
-            return True
-        return timezone.now() > self.password_reset_expiry
+        return f"Message from {self.sender} in convo {self.conversation.id}"
 
-
-@receiver(post_save, sender=User)
-def create_user_profile(sender, instance, created, **kwargs):
-    if created:
-        Profile.objects.create(user=instance)
-
-# Tự động lưu Profile khi User được lưu
-@receiver(post_save, sender=User)
-def save_user_profile(sender, instance, **kwargs):
-    try:
-        instance.profile.save()
-    except Profile.DoesNotExist:
-        # Tạo profile nếu chưa tồn tại (cho các user đã có từ trước)
-         Profile.objects.create(user=instance)
-
-# api/models.py
-# ... (Các model cũ) ...
 
 # <<< THÊM MODEL MỚI NÀY VÀO >>>
 class Favorite(models.Model):
@@ -140,10 +179,7 @@ class Favorite(models.Model):
     def __str__(self):
         return f"{self.user.username} likes {self.pet_post.pet_name}"
 
-# api/models.py
-# ... (Các model cũ) ...
 
-# <<< THÊM MODEL MỚI NÀY VÀO >>>
 class Report(models.Model):
     REASON_CHOICES = [
         ('spam', 'Spam'),
@@ -188,31 +224,20 @@ class Report(models.Model):
 
     def __str__(self):
         return f"Report by {self.reporter.username or 'Deleted User'} about {self.content_type} ID {self.content_id}"
-    
-# api/models.py
-# ... (Các model cũ) ...
 
-# <<< THÊM MODEL MỚI NÀY VÀO >>>
 class AdoptionHistory(models.Model):
-    # Bài đăng gốc (Dùng SET_NULL để giữ lại lịch sử ngay cả khi bài đăng bị xóa)
     pet_post = models.ForeignKey(PetPosting, on_delete=models.SET_NULL, null=True, related_name='adoption_records')
 
-    # Người nhận nuôi
     adopter = models.ForeignKey(User, on_delete=models.CASCADE, related_name='adoption_history')
 
-    # Người cho nuôi (Lưu lại để tham khảo)
     giver = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='given_history')
 
-    # Ngày nhận nuôi (Sẽ được set khi Giver chấp nhận và hoàn tất)
     adoption_date = models.DateTimeField()
 
-    # Lưu lại một số thông tin cơ bản của thú cưng tại thời điểm nhận nuôi
-    # phòng trường hợp bài đăng gốc bị xóa hoặc thay đổi
     pet_name_snapshot = models.CharField(max_length=100)
     pet_type_snapshot = models.CharField(max_length=50)
-    # image_snapshot_url = models.CharField(max_length=255, blank=True, null=True) # Lưu URL ảnh lúc đó
 
-    notes = models.TextField(blank=True) # Ghi chú thêm (ví dụ: tình trạng lúc giao nhận)
+    notes = models.TextField(blank=True)
 
     after_adoption_image = models.ImageField(upload_to='adoption_history_images/', blank=True, null=True)
     
@@ -234,13 +259,10 @@ class Review(models.Model):
         (5, '5 sao - Rất tốt'),
     ]
 
-    # Bản ghi lịch sử liên quan (để biết ai nhận nuôi ai)
     adoption_history = models.ForeignKey(AdoptionHistory, on_delete=models.CASCADE, related_name='reviews')
 
-    # Người viết đánh giá (có thể là Giver hoặc Adopter)
     reviewer = models.ForeignKey(User, on_delete=models.CASCADE, related_name='given_reviews')
 
-    # Người được đánh giá (có thể là Giver hoặc Adopter)
     reviewed_user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='received_reviews')
 
     rating = models.PositiveSmallIntegerField(choices=RATING_CHOICES) # Số sao (1-5)
@@ -249,8 +271,6 @@ class Review(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        # Đảm bảo mỗi người chỉ đánh giá 1 lần cho 1 cuộc nhận nuôi
-        # Ví dụ: Giver chỉ đánh giá Adopter 1 lần cho vụ đó
         unique_together = ('adoption_history', 'reviewer')
         ordering = ['-created_at']
 
@@ -258,28 +278,11 @@ class Review(models.Model):
         return f"Review by {self.reviewer.username} for {self.reviewed_user.username} ({self.rating} stars)"
 
 class Notification(models.Model):
-    # Người nhận thông báo
     recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
-
-    # Nội dung thông báo
     message = models.TextField()
-
-    # Trạng thái (đã đọc hay chưa)
     is_read = models.BooleanField(default=False)
-
-    # Thời gian tạo
     created_at = models.DateTimeField(auto_now_add=True)
-
-    # (Tùy chọn) Liên kết đến đối tượng liên quan (ví dụ: AdoptionRequest)
-    # from django.contrib.contenttypes.fields import GenericForeignKey
-    # from django.contrib.contenttypes.models import ContentType
-    # content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, null=True, blank=True)
-    # object_id = models.PositiveIntegerField(null=True, blank=True)
-    # content_object = GenericForeignKey('content_type', 'object_id')
-
-    # Link URL để điều hướng khi click (đơn giản hơn GenericForeignKey)
     related_url = models.CharField(max_length=255, blank=True, null=True)
-
 
     class Meta:
         ordering = ['-created_at'] # Sắp xếp theo mới nhất
